@@ -1,0 +1,20 @@
+diff --git a/apps/web/src/components/usage/UsageLimitsPooled.tsx b/apps/web/src/components/usage/UsageLimitsPooled.tsx
+index 430f536233..61775876c6 100644
+--- a/apps/web/src/components/usage/UsageLimitsPooled.tsx
++++ b/apps/web/src/components/usage/UsageLimitsPooled.tsx
+@@ -45,6 +45,7 @@ import { OpenAI } from "../Icons";
+ import { Alert, AlertTitle } from "../ui/alert";
+ import { Popover, PopoverCreateHandle, PopoverPopup, PopoverTrigger } from "../ui/popover";
+ import { PaceIcon, ResetCreditDialog, barColor, usePaceMark, useResetCredit } from "./UsageLimits";
++import { ResetWatchCard } from "./ResetWatchCard";
+ import {
+   collectExternalUsageLinks,
+   collectLimitNotices,
+@@ -844,6 +845,7 @@ function PoolSection({
+           />
+         );
+       })}
++      {pool.driver === "codex" ? <ResetWatchCard /> : null}
+     </section>
+   );
+ }
