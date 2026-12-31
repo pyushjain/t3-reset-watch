@@ -1,12 +1,14 @@
 diff --git a/packages/client-runtime/package.json b/packages/client-runtime/package.json
-index 75225ca5a94e62feb4192b071d6b49f9157ed355..1659fb95b995a8d911d6118aa9f72f618fbe648a 100644
+index 75225ca5a94e62feb4192b071d6b49f9157ed355..0207906a900b07e073be67897df42c8eb196dcad 100644
 --- a/packages/client-runtime/package.json
 +++ b/packages/client-runtime/package.json
-@@ -82,6 +82,7 @@
+@@ -82,6 +82,9 @@
      "./provider-update-all": "./src/providerUpdateAll.ts",
      "./text-generators": "./src/textGenerators.ts",
      "./usage-sources": "./src/usageSources.ts",
 +    "./reset-watch": "./src/resetWatch.ts",
++    "./reset-watch-client": "./src/resetWatchClient.ts",
++    "./reset-outlook": "./src/resetOutlook.ts",
      "./chatgpt-accounts": "./src/chatGptAccounts.ts",
      "./provider-sign-in": "./src/providerSignIn.ts",
      "./provider-instance-draft": "./src/providerInstanceDraft.ts",
