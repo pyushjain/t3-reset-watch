@@ -1,3 +1,371 @@
+diff --git a/apps/web/src/components/usage/UsageLimitsPooled.browser.test.tsx b/apps/web/src/components/usage/UsageLimitsPooled.browser.test.tsx
+index 989f942283ecca3fcf30957ebd05b3fb6a9c9ecc..8071a3cd540e54a99d5deff2cad41ed8afd821ac 100644
+--- a/apps/web/src/components/usage/UsageLimitsPooled.browser.test.tsx
++++ b/apps/web/src/components/usage/UsageLimitsPooled.browser.test.tsx
+@@ -2,7 +2,7 @@ import { RegistryContext } from "@effect/atom-react";
+ import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+ import type { ServerProvider } from "@t3tools/contracts/server";
+-import { expect, it } from "vite-plus/test";
++import { expect, it, vi } from "vite-plus/test";
+ import { page } from "vite-plus/test/browser";
+ 
+ import "~/index.css";
+@@ -76,6 +76,7 @@ it.each([
+     </RegistryContext.Provider>,
+   );
+ 
++  expect(screen.getByRole("region", { name: "Reset Watch" }).query()).toBeNull();
+   const popoverBadge = async (segment: RegExp, left: string) => {
+     await screen.getByRole("button", { name: segment }).first().hover();
+     // The outgoing segment's panel stays mounted while the shared popover moves.
+@@ -88,3 +89,51 @@ it.each([
+     second: await popoverBadge(/100% left/, "100%"),
+   }).toEqual({ default: defaultBadge, second: secondBadge });
+ });
++
++it("keeps both Codex accounts usable while a single public reset card recovers", async () => {
++  const providers = ["codex", "codex_2"].map((id) => ({
++    ...claude(id, 30, "2026-01-03T00:00:00.000Z"),
++    driver: ProviderDriverKind.make("codex"),
++    displayName: "Codex",
++  }));
++  const fetch = globalThis.fetch;
++  let reads = 0;
++  using _network = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
++    if (url !== "https://codex-resets.com/api/v1/status") return fetch(url, init);
++    if (++reads === 1) return new Response(null, { status: 503 });
++    return Response.json({
++      data: {
++        latest_reset: null,
++        scheduled_reset: { status: "scheduled", reset_type: "banked", scheduled_for: null },
++        active_watch: null,
++      },
++    });
++  });
++  await using screen = await render(
++    <RegistryContext.Provider value={appAtomRegistry}>
++      <UsageLimitsPooled
++        now={now}
++        presentations={
++          new Map([
++            [
++              EnvironmentId.make("primary"),
++              { entry: { target: { label: "Local" } }, serverConfig: { providers } },
++            ],
++          ])
++        }
++      />
++    </RegistryContext.Provider>,
++  );
++
++  const card = screen.getByRole("region", { name: "Reset Watch" });
++  await expect.poll(() => card.query()?.textContent).toContain("Reset updates unavailable");
++  expect(screen.getByRole("button", { name: /70% left/ }).elements()).toHaveLength(2);
++  await card.getByRole("button", { name: "Retry" }).click();
++  await expect.poll(() => card.query()?.textContent).toContain("Banked reset announced");
++  expect(reads).toBe(2);
++  await expect
++    .element(card.getByRole("link", { name: "Codex Resets" }))
++    .toHaveAttribute("href", "https://codex-resets.com");
++  expect(card.elements()).toHaveLength(1);
++  expect(screen.getByRole("button", { name: /70% left/ }).elements()).toHaveLength(2);
++});
+diff --git a/apps/web/src/components/usage/UsageLimitsPooled.tsx b/apps/web/src/components/usage/UsageLimitsPooled.tsx
+index 430f5362337e98575c28864be095ce4e7028cf14..61775876c6a2001220919c393a625d162cff7347 100644
+--- a/apps/web/src/components/usage/UsageLimitsPooled.tsx
++++ b/apps/web/src/components/usage/UsageLimitsPooled.tsx
+@@ -45,6 +45,7 @@ import { OpenAI } from "../Icons";
+ import { Alert, AlertTitle } from "../ui/alert";
+ import { Popover, PopoverCreateHandle, PopoverPopup, PopoverTrigger } from "../ui/popover";
+ import { PaceIcon, ResetCreditDialog, barColor, usePaceMark, useResetCredit } from "./UsageLimits";
++import { ResetWatchCard } from "./ResetWatchCard";
+ import {
+   collectExternalUsageLinks,
+   collectLimitNotices,
+@@ -844,6 +845,7 @@ function PoolSection({
+           />
+         );
+       })}
++      {pool.driver === "codex" ? <ResetWatchCard /> : null}
+     </section>
+   );
+ }
+diff --git a/apps/web/src/i18n/translations/de.json b/apps/web/src/i18n/translations/de.json
+index 7ad901c91b44352fa9f1fd675a576ac8ae50e481..0f9b3046a5c2279bac69b0fe2087c0ca2b0c79bf 100644
+--- a/apps/web/src/i18n/translations/de.json
++++ b/apps/web/src/i18n/translations/de.json
+@@ -12302,6 +12302,20 @@
+   "4e3651869ea68676": "Einrichtungsfortschritt",
+   "e7bc1ae8c3cc7ad1": [["step"], ", Schritt ", ["number"], ", ", ["summary"]],
+   "714f828e9d55616b": [["step"], ", Schritt ", ["number"]],
++  "508a6e5f8e2704d3": ["Letzter gutgeschriebener Reset ", ["date"]],
++  "5654077d57681369": ["Letzter Reset ", ["date"]],
++  "29f48e51746484e4": "Reset-Gutschrift angekündigt",
++  "7ca1d94ecb9df09c": "Reset angekündigt",
++  "195bd0fdfbede543": "Bestätigung ausstehend",
++  "6935547208b8ab98": "Zeitpunkt noch offen",
++  "4c86020ced5afd21": ["In ", { "i": 1, "v": "v" }],
++  "e5f0d56c21c68da5": "Inoffizielle Prognose",
++  "b3691ab9863fa34b": [{ "i": 1, "v": "v" }, " % Wahrscheinlichkeit"],
++  "65c3c4a6a8c58bf0": "Kein Reset angekündigt",
++  "86a1951b3bae6f4d": "Suche nach Resets…",
++  "179260d071b8e95b": "Reset-Informationen nicht verfügbar",
++  "b3102179f9ec66fe": "Öffentliche Meldungen sind unabhängig von den Reset-Zeiten deines Kontos.",
++  "ff78b63afdad00e7": "Zwischengespeicherte Daten",
+   "8d802467f2a7f93b": "Agenten-Nutzung anzeigen?",
+   "7722abfa18e471c0": "T3 Code liest das systemweit von jedem Agenten. Wähle, welche Agenten du erlaubst.",
+   "d0eb90f0a42166b7": "Nicht erlauben",
+diff --git a/apps/web/src/i18n/translations/en.json b/apps/web/src/i18n/translations/en.json
+index d25251dd9c7fd16e8640a5b1e9559277ee46396e..7d40239dd3d58b860398cd713fc8afcceb095ab3 100644
+--- a/apps/web/src/i18n/translations/en.json
++++ b/apps/web/src/i18n/translations/en.json
+@@ -11518,6 +11518,20 @@
+   "4e3651869ea68676": "Setup progress",
+   "e7bc1ae8c3cc7ad1": [["step"], ", step ", ["number"], ", ", ["summary"]],
+   "714f828e9d55616b": [["step"], ", step ", ["number"]],
++  "508a6e5f8e2704d3": ["Last banked reset ", ["date"]],
++  "5654077d57681369": ["Last reset ", ["date"]],
++  "29f48e51746484e4": "Banked reset announced",
++  "7ca1d94ecb9df09c": "Reset announced",
++  "195bd0fdfbede543": "Awaiting confirmation",
++  "6935547208b8ab98": "Time pending",
++  "4c86020ced5afd21": ["In ", { "i": 1, "v": "v" }],
++  "e5f0d56c21c68da5": "Unofficial forecast",
++  "b3691ab9863fa34b": [{ "i": 1, "v": "v" }, "% chance"],
++  "65c3c4a6a8c58bf0": "No reset announced",
++  "86a1951b3bae6f4d": "Checking for resets…",
++  "179260d071b8e95b": "Reset updates unavailable",
++  "b3102179f9ec66fe": "Public updates are separate from your account’s reset times.",
++  "ff78b63afdad00e7": "Showing cached data",
+   "8d802467f2a7f93b": "Show agent usage?",
+   "7722abfa18e471c0": "T3 Code reads these from each agent, system-wide. Pick which agents to allow.",
+   "d0eb90f0a42166b7": "Don't allow",
+diff --git a/apps/web/src/i18n/translations/es.json b/apps/web/src/i18n/translations/es.json
+index 7ba408841224d9beeabc899af964959e8cdf6089..1ab394be137073fafafea94e8e7c5a0522a09d38 100644
+--- a/apps/web/src/i18n/translations/es.json
++++ b/apps/web/src/i18n/translations/es.json
+@@ -12048,6 +12048,20 @@
+   "4e3651869ea68676": "Progreso de la configuración",
+   "e7bc1ae8c3cc7ad1": [["step"], ", paso ", ["number"], ", ", ["summary"]],
+   "714f828e9d55616b": [["step"], ", paso ", ["number"]],
++  "508a6e5f8e2704d3": ["Último reinicio acumulable ", ["date"]],
++  "5654077d57681369": ["Último reinicio ", ["date"]],
++  "29f48e51746484e4": "Reinicio acumulable anunciado",
++  "7ca1d94ecb9df09c": "Reinicio anunciado",
++  "195bd0fdfbede543": "Pendiente de confirmación",
++  "6935547208b8ab98": "Hora por confirmar",
++  "4c86020ced5afd21": ["En ", { "i": 1, "v": "v" }],
++  "e5f0d56c21c68da5": "Previsión no oficial",
++  "b3691ab9863fa34b": [{ "i": 1, "v": "v" }, " % de probabilidad"],
++  "65c3c4a6a8c58bf0": "No se ha anunciado ningún reinicio",
++  "86a1951b3bae6f4d": "Buscando reinicios…",
++  "179260d071b8e95b": "Información de reinicios no disponible",
++  "b3102179f9ec66fe": "Los avisos públicos son independientes de los horarios de reinicio de tu cuenta.",
++  "ff78b63afdad00e7": "Se muestran datos en caché",
+   "8d802467f2a7f93b": "¿Mostrar el uso de los agentes?",
+   "7722abfa18e471c0": "T3 Code lee esto de cada agente en todo el sistema. Elige qué agentes permitir.",
+   "d0eb90f0a42166b7": "No permitir",
+diff --git a/apps/web/src/i18n/translations/fr.json b/apps/web/src/i18n/translations/fr.json
+index 5f2136e8c6adb4d13b08b3d4e9a18cd050db7d4a..e4b800e8fc94736dc2d5c79b406a8422844b66fd 100644
+--- a/apps/web/src/i18n/translations/fr.json
++++ b/apps/web/src/i18n/translations/fr.json
+@@ -12111,6 +12111,20 @@
+   "4e3651869ea68676": "Progression de la configuration",
+   "e7bc1ae8c3cc7ad1": [["step"], ", étape ", ["number"], ", ", ["summary"]],
+   "714f828e9d55616b": [["step"], ", étape ", ["number"]],
++  "508a6e5f8e2704d3": ["Dernière réinitialisation en réserve le ", ["date"]],
++  "5654077d57681369": ["Dernière réinitialisation le ", ["date"]],
++  "29f48e51746484e4": "Crédit de réinitialisation annoncé",
++  "7ca1d94ecb9df09c": "Réinitialisation annoncée",
++  "195bd0fdfbede543": "En attente de confirmation",
++  "6935547208b8ab98": "Heure à préciser",
++  "4c86020ced5afd21": ["Dans ", { "i": 1, "v": "v" }],
++  "e5f0d56c21c68da5": "Prévision non officielle",
++  "b3691ab9863fa34b": [{ "i": 1, "v": "v" }, " % de probabilité"],
++  "65c3c4a6a8c58bf0": "Aucune réinitialisation annoncée",
++  "86a1951b3bae6f4d": "Recherche de réinitialisations…",
++  "179260d071b8e95b": "Informations indisponibles",
++  "b3102179f9ec66fe": "Les annonces publiques sont indépendantes des heures de réinitialisation de votre compte.",
++  "ff78b63afdad00e7": "Données en cache",
+   "8d802467f2a7f93b": "Afficher l’utilisation des agents ?",
+   "7722abfa18e471c0": "T3 Code lit ces données pour chaque agent, sur tout le système. Choisissez les agents à autoriser.",
+   "d0eb90f0a42166b7": "Ne pas autoriser",
+diff --git a/apps/web/src/i18n/translations/ja.json b/apps/web/src/i18n/translations/ja.json
+index 47ddfa97c53864b81af10202fe73a29ec5b99d09..cab2bae59194ab595529d3e4aa3a15fb42a4f3d9 100644
+--- a/apps/web/src/i18n/translations/ja.json
++++ b/apps/web/src/i18n/translations/ja.json
+@@ -12128,6 +12128,20 @@
+   "4e3651869ea68676": "セットアップの進行状況",
+   "e7bc1ae8c3cc7ad1": [["step"], "、ステップ ", ["number"], "、", ["summary"]],
+   "714f828e9d55616b": [["step"], "、ステップ ", ["number"]],
++  "508a6e5f8e2704d3": ["前回のリセット権の付与 ", ["date"]],
++  "5654077d57681369": ["前回のリセット ", ["date"]],
++  "29f48e51746484e4": "リセット権の付与が発表されました",
++  "7ca1d94ecb9df09c": "リセットが発表されました",
++  "195bd0fdfbede543": "確認待ち",
++  "6935547208b8ab98": "時刻未定",
++  "4c86020ced5afd21": ["あと", { "i": 1, "v": "v" }],
++  "e5f0d56c21c68da5": "非公式の予測",
++  "b3691ab9863fa34b": ["確率 ", { "i": 1, "v": "v" }, "%"],
++  "65c3c4a6a8c58bf0": "リセットの発表はありません",
++  "86a1951b3bae6f4d": "リセット情報を確認中…",
++  "179260d071b8e95b": "リセット情報を取得できません",
++  "b3102179f9ec66fe": "公開情報とアカウント固有のリセット時刻は別です。",
++  "ff78b63afdad00e7": "キャッシュされた情報を表示中",
+   "8d802467f2a7f93b": "エージェントの使用状況を表示しますか？",
+   "7722abfa18e471c0": "T3 Code はシステム全体から各エージェントのこれらの情報を読み取ります。許可するエージェントを選んでください。",
+   "d0eb90f0a42166b7": "許可しない",
+diff --git a/apps/web/src/i18n/translations/ko.json b/apps/web/src/i18n/translations/ko.json
+index 99f7094580aafd3eed2dbf3129fa602c22d3e054..cf6d49a80822b47bf97c2525eac137fb54121f65 100644
+--- a/apps/web/src/i18n/translations/ko.json
++++ b/apps/web/src/i18n/translations/ko.json
+@@ -11292,6 +11292,20 @@
+   "4e3651869ea68676": "설정 진행률",
+   "e7bc1ae8c3cc7ad1": [["step"], ", ", ["number"], "단계, ", ["summary"]],
+   "714f828e9d55616b": [["step"], ", ", ["number"], "단계"],
++  "508a6e5f8e2704d3": ["최근 초기화 크레딧 지급 ", ["date"]],
++  "5654077d57681369": ["최근 초기화 ", ["date"]],
++  "29f48e51746484e4": "초기화 크레딧 지급 예고",
++  "7ca1d94ecb9df09c": "초기화 예고",
++  "195bd0fdfbede543": "확인 대기 중",
++  "6935547208b8ab98": "시간 미정",
++  "4c86020ced5afd21": [{ "i": 1, "v": "v" }, " 후"],
++  "e5f0d56c21c68da5": "비공식 예측",
++  "b3691ab9863fa34b": ["확률 ", { "i": 1, "v": "v" }, "%"],
++  "65c3c4a6a8c58bf0": "예고된 초기화 없음",
++  "86a1951b3bae6f4d": "초기화 정보 확인 중…",
++  "179260d071b8e95b": "초기화 정보를 가져올 수 없음",
++  "b3102179f9ec66fe": "공개 공지는 계정별 초기화 시간과 별개입니다.",
++  "ff78b63afdad00e7": "캐시된 데이터 표시 중",
+   "8d802467f2a7f93b": "에이전트 사용량을 표시할까요?",
+   "7722abfa18e471c0": "T3 Code는 시스템 전체에서 각 에이전트의 이 정보를 읽습니다. 허용할 에이전트를 선택하세요.",
+   "d0eb90f0a42166b7": "허용 안 함",
+diff --git a/apps/web/src/i18n/translations/pl.json b/apps/web/src/i18n/translations/pl.json
+index 80931a668a9e89875550ea1b514fd1c71fff3ada..e56e53adcaa2751c1b1c634fc91eb42a9f218328 100644
+--- a/apps/web/src/i18n/translations/pl.json
++++ b/apps/web/src/i18n/translations/pl.json
+@@ -12778,6 +12778,20 @@
+   "4e3651869ea68676": "Postęp konfiguracji",
+   "e7bc1ae8c3cc7ad1": [["step"], ", krok ", ["number"], ", ", ["summary"]],
+   "714f828e9d55616b": [["step"], ", krok ", ["number"]],
++  "508a6e5f8e2704d3": ["Ostatni przyznany reset ", ["date"]],
++  "5654077d57681369": ["Ostatni reset ", ["date"]],
++  "29f48e51746484e4": "Zapowiedziano przyznanie resetu",
++  "7ca1d94ecb9df09c": "Zapowiedziano reset",
++  "195bd0fdfbede543": "Oczekiwanie na potwierdzenie",
++  "6935547208b8ab98": "Czas nieustalony",
++  "4c86020ced5afd21": ["Za ", { "i": 1, "v": "v" }],
++  "e5f0d56c21c68da5": "Nieoficjalna prognoza",
++  "b3691ab9863fa34b": [{ "i": 1, "v": "v" }, "% szans"],
++  "65c3c4a6a8c58bf0": "Nie zapowiedziano resetu",
++  "86a1951b3bae6f4d": "Sprawdzanie resetów…",
++  "179260d071b8e95b": "Informacje o resetach niedostępne",
++  "b3102179f9ec66fe": "Ogłoszenia publiczne są niezależne od terminów resetu Twojego konta.",
++  "ff78b63afdad00e7": "Wyświetlono dane z pamięci podręcznej",
+   "8d802467f2a7f93b": "Pokazać użycie agentów?",
+   "7722abfa18e471c0": "T3 Code odczytuje te dane z każdego agenta w całym systemie. Wybierz, którym agentom na to pozwolić.",
+   "d0eb90f0a42166b7": "Nie zezwalaj",
+diff --git a/apps/web/src/i18n/translations/pt-BR.json b/apps/web/src/i18n/translations/pt-BR.json
+index 5e9a7fe2a88fb189dbadeaa890bb363ff1e65d13..c20da3b5597badea943dc0fd2ae4de73ec0efd9d 100644
+--- a/apps/web/src/i18n/translations/pt-BR.json
++++ b/apps/web/src/i18n/translations/pt-BR.json
+@@ -12010,6 +12010,20 @@
+   "4e3651869ea68676": "Progresso da configuração",
+   "e7bc1ae8c3cc7ad1": [["step"], ", etapa ", ["number"], ", ", ["summary"]],
+   "714f828e9d55616b": [["step"], ", etapa ", ["number"]],
++  "508a6e5f8e2704d3": ["Última reposição acumulável em ", ["date"]],
++  "5654077d57681369": ["Última reposição em ", ["date"]],
++  "29f48e51746484e4": "Reposição acumulável anunciada",
++  "7ca1d94ecb9df09c": "Reposição anunciada",
++  "195bd0fdfbede543": "Aguardando confirmação",
++  "6935547208b8ab98": "Horário a definir",
++  "4c86020ced5afd21": ["Em ", { "i": 1, "v": "v" }],
++  "e5f0d56c21c68da5": "Previsão não oficial",
++  "b3691ab9863fa34b": [{ "i": 1, "v": "v" }, "% de chance"],
++  "65c3c4a6a8c58bf0": "Nenhuma reposição anunciada",
++  "86a1951b3bae6f4d": "Verificando reposições…",
++  "179260d071b8e95b": "Informações de reposição indisponíveis",
++  "b3102179f9ec66fe": "Os avisos públicos são independentes dos horários de reposição da sua conta.",
++  "ff78b63afdad00e7": "Exibindo dados em cache",
+   "8d802467f2a7f93b": "Mostrar o uso dos agentes?",
+   "7722abfa18e471c0": "O T3 Code lê isso de cada agente em todo o sistema. Escolha quais agentes permitir.",
+   "d0eb90f0a42166b7": "Não permitir",
+diff --git a/apps/web/src/i18n/translations/ru.json b/apps/web/src/i18n/translations/ru.json
+index ead24dd3e0ac923ecc8bcdb3b2e6e99dcba85471..6f0315ec735c8952d1471fddce052751065b3b3c 100644
+--- a/apps/web/src/i18n/translations/ru.json
++++ b/apps/web/src/i18n/translations/ru.json
+@@ -12736,6 +12736,20 @@
+   "4e3651869ea68676": "Прогресс настройки",
+   "e7bc1ae8c3cc7ad1": [["step"], ", шаг ", ["number"], ", ", ["summary"]],
+   "714f828e9d55616b": [["step"], ", шаг ", ["number"]],
++  "508a6e5f8e2704d3": ["Последнее начисление сброса ", ["date"]],
++  "5654077d57681369": ["Последний сброс ", ["date"]],
++  "29f48e51746484e4": "Объявлено начисление сброса",
++  "7ca1d94ecb9df09c": "Объявлен сброс",
++  "195bd0fdfbede543": "Ожидается подтверждение",
++  "6935547208b8ab98": "Время уточняется",
++  "4c86020ced5afd21": ["Через ", { "i": 1, "v": "v" }],
++  "e5f0d56c21c68da5": "Неофициальный прогноз",
++  "b3691ab9863fa34b": ["Вероятность ", { "i": 1, "v": "v" }, "%"],
++  "65c3c4a6a8c58bf0": "Сброс не объявлен",
++  "86a1951b3bae6f4d": "Проверяем информацию о сбросах…",
++  "179260d071b8e95b": "Информация о сбросах недоступна",
++  "b3102179f9ec66fe": "Общие объявления не связаны со временем сброса лимитов вашего аккаунта.",
++  "ff78b63afdad00e7": "Показаны данные из кеша",
+   "8d802467f2a7f93b": "Показывать использование агентов?",
+   "7722abfa18e471c0": "T3 Code читает это у каждого агента по всей системе. Выберите, каким агентам это разрешить.",
+   "d0eb90f0a42166b7": "Не разрешать",
+diff --git a/apps/web/src/i18n/translations/sv.json b/apps/web/src/i18n/translations/sv.json
+index 567a6dec5b1efd27b86c3e794ace1412e1e8b51e..79d32554c72f400ad7e4a2e5d2025db237177d61 100644
+--- a/apps/web/src/i18n/translations/sv.json
++++ b/apps/web/src/i18n/translations/sv.json
+@@ -11792,6 +11792,20 @@
+   "4e3651869ea68676": "Konfigurationsförlopp",
+   "e7bc1ae8c3cc7ad1": [["step"], ", steg ", ["number"], ", ", ["summary"]],
+   "714f828e9d55616b": [["step"], ", steg ", ["number"]],
++  "508a6e5f8e2704d3": ["Senaste sparade återställning ", ["date"]],
++  "5654077d57681369": ["Senaste återställning ", ["date"]],
++  "29f48e51746484e4": "Sparbar återställning annonserad",
++  "7ca1d94ecb9df09c": "Återställning annonserad",
++  "195bd0fdfbede543": "Väntar på bekräftelse",
++  "6935547208b8ab98": "Tid ej fastställd",
++  "4c86020ced5afd21": ["Om ", { "i": 1, "v": "v" }],
++  "e5f0d56c21c68da5": "Inofficiell prognos",
++  "b3691ab9863fa34b": [{ "i": 1, "v": "v" }, " % sannolikhet"],
++  "65c3c4a6a8c58bf0": "Ingen återställning annonserad",
++  "86a1951b3bae6f4d": "Söker efter återställningar…",
++  "179260d071b8e95b": "Information om återställningar saknas",
++  "b3102179f9ec66fe": "Offentliga meddelanden är separata från återställningstiderna för ditt konto.",
++  "ff78b63afdad00e7": "Visar cachade data",
+   "8d802467f2a7f93b": "Visa agenternas användning?",
+   "7722abfa18e471c0": "T3 Code läser det här från varje agent, i hela systemet. Välj vilka agenter du tillåter.",
+   "d0eb90f0a42166b7": "Tillåt inte",
+diff --git a/apps/web/src/i18n/translations/zh.json b/apps/web/src/i18n/translations/zh.json
+index 49e2ffd2b3957e6d91aeb0425fe0423787b4c762..4890616d363155b14599f6f2c0b02185067f5b1f 100644
+--- a/apps/web/src/i18n/translations/zh.json
++++ b/apps/web/src/i18n/translations/zh.json
+@@ -11076,6 +11076,20 @@
+   "4e3651869ea68676": "设置进度",
+   "e7bc1ae8c3cc7ad1": [["step"], "，第 ", ["number"], " 步，", ["summary"]],
+   "714f828e9d55616b": [["step"], "，第 ", ["number"], " 步"],
++  "508a6e5f8e2704d3": ["上次发放重置额度 ", ["date"]],
++  "5654077d57681369": ["上次重置 ", ["date"]],
++  "29f48e51746484e4": "已宣布发放重置额度",
++  "7ca1d94ecb9df09c": "已宣布重置",
++  "195bd0fdfbede543": "等待确认",
++  "6935547208b8ab98": "时间待定",
++  "4c86020ced5afd21": [{ "i": 1, "v": "v" }, "后"],
++  "e5f0d56c21c68da5": "非官方预测",
++  "b3691ab9863fa34b": ["概率 ", { "i": 1, "v": "v" }, "%"],
++  "65c3c4a6a8c58bf0": "暂无重置公告",
++  "86a1951b3bae6f4d": "正在检查重置信息…",
++  "179260d071b8e95b": "无法获取重置信息",
++  "b3102179f9ec66fe": "公开消息与你的账户重置时间相互独立。",
++  "ff78b63afdad00e7": "正在显示缓存数据",
+   "8d802467f2a7f93b": "显示智能体用量吗？",
+   "7722abfa18e471c0": "T3 Code 会在整个系统范围内读取每个智能体的这些内容。请选择允许哪些智能体。",
+   "d0eb90f0a42166b7": "不允许",
 diff --git a/packages/client-runtime/package.json b/packages/client-runtime/package.json
 index 75225ca5a94e62feb4192b071d6b49f9157ed355..0207906a900b07e073be67897df42c8eb196dcad 100644
 --- a/packages/client-runtime/package.json
