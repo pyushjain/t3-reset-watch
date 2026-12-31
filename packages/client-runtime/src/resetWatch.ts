@@ -15,6 +15,8 @@ export interface ResetStatus {
 export interface ResetSnapshot {
   readonly status: ResetStatus;
   readonly stale: boolean;
+  /** Last instant at which this cached response must leave the screen. */
+  readonly expiresAt: number;
 }
 
 export type ResetOutlook =

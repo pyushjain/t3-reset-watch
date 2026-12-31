@@ -9,7 +9,6 @@ const REFRESH_INTERVAL_MS = 5 * MINUTE_MS;
 export function useResetWatch() {
   const [read, setRead] = useState<{
     snapshot: ResetSnapshot | null;
-    error: boolean;
     retryCount: number;
   } | null>(null);
   const [retryCount, setRetryCount] = useState(0);
@@ -29,10 +28,10 @@ export function useResetWatch() {
         const snapshot = await readResetStatus();
         if (disposed) return;
         setNow(Date.now());
-        setRead({ snapshot, error: false, retryCount });
+        setRead({ snapshot, retryCount });
       } catch {
         if (disposed) return;
-        setRead({ snapshot: null, error: true, retryCount });
+        setRead({ snapshot: null, retryCount });
       }
 
       pending = false;
@@ -54,14 +53,12 @@ export function useResetWatch() {
     };
   }, [retryCount]);
 
-  const snapshot = read?.snapshot ?? null;
+  const snapshot = read?.snapshot && read.snapshot.expiresAt > now ? read.snapshot : null;
   const outlook = snapshot === null ? null : resetOutlook(snapshot.status, now);
+  const countdown = outlook?.kind === "announced" ? outlook.at : null;
+  const eventAt = outlook?.kind === "forecast" ? snapshot?.status.watch?.expiresAt : countdown;
   const deadline =
-    outlook?.kind === "announced"
-      ? outlook.at
-      : outlook?.kind === "forecast"
-        ? (snapshot?.status.watch?.expiresAt ?? null)
-        : null;
+    snapshot === null ? null : Math.min(eventAt ?? snapshot.expiresAt, snapshot.expiresAt);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- updates countdowns on wall clock and visibility changes
   useEffect(() => {
@@ -69,8 +66,10 @@ export function useResetWatch() {
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     const schedule = (now: number) => {
-      const untilNextMinute = MINUTE_MS - (now % MINUTE_MS);
-      timer = setTimeout(tick, Math.max(0, Math.min(untilNextMinute, deadline - now)));
+      const remaining = deadline - now;
+      const delay =
+        countdown === null ? remaining : Math.min(MINUTE_MS - (now % MINUTE_MS), remaining);
+      timer = setTimeout(tick, Math.max(0, delay));
     };
 
     const tick = () => {
@@ -90,14 +89,14 @@ export function useResetWatch() {
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [deadline]);
+  }, [countdown, deadline]);
 
   return {
     snapshot,
     outlook,
     now,
     loading: read?.retryCount !== retryCount,
-    error: read?.retryCount === retryCount && read.error,
+    error: read?.retryCount === retryCount && snapshot === null,
     retry: () => setRetryCount((count) => count + 1),
   };
 }

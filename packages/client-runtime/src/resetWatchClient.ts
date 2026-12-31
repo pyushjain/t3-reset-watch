@@ -31,7 +31,11 @@ const decodeStatus = Schema.decodeUnknownSync(
         Schema.Struct({ reset_type: ResetKind, announced_at: ResetDate }),
       ),
       scheduled_reset: Schema.NullOr(
-        Schema.Struct({ reset_type: ResetKind, scheduled_for: Schema.NullOr(ResetDate) }),
+        Schema.Struct({
+          status: Schema.Literal("scheduled"),
+          reset_type: ResetKind,
+          scheduled_for: Schema.NullOr(ResetDate),
+        }),
       ),
       active_watch: Schema.NullOr(
         Schema.Struct({
@@ -66,20 +70,28 @@ function parseStatus(payload: unknown): ResetStatus {
   };
 }
 
-function backoffMs(retryAfter: string | null): number {
-  if (retryAfter === null || !/^\d+$/.test(retryAfter)) return DEFAULT_BACKOFF_MS;
-  const delay = Number(retryAfter) * 1_000;
-  return Number.isSafeInteger(delay) && delay > 0 ? delay : DEFAULT_BACKOFF_MS;
+function retryDeadline(retryAfter: string | null, now: number): number {
+  if (retryAfter !== null) {
+    if (/^\d+$/.test(retryAfter)) {
+      const at = now + Number(retryAfter) * 1_000;
+      if (Number.isSafeInteger(at)) return at;
+    } else if (retryAfter.endsWith(" GMT")) {
+      const at = Date.parse(retryAfter);
+      if (Number.isFinite(at)) return at;
+    }
+  }
+  return now + DEFAULT_BACKOFF_MS;
 }
 
 export function createResetClient(): () => Promise<ResetSnapshot> {
-  let cached: { status: ResetStatus; fetchedAt: number } | undefined;
+  let cached: ResetSnapshot | undefined;
+  let freshUntil = 0;
   let inFlight: Promise<ResetSnapshot> | undefined;
   let retryAt = 0;
 
   function fallback(now: number): ResetSnapshot {
-    if (cached && now - cached.fetchedAt < MAX_STALE_MS) {
-      return { status: cached.status, stale: true };
+    if (cached && now < cached.expiresAt) {
+      return { ...cached, stale: true };
     }
     throw new Error("Reset status is unavailable.");
   }
@@ -96,13 +108,17 @@ export function createResetClient(): () => Promise<ResetSnapshot> {
         signal: controller.signal,
       });
       if (response.status === 429) {
-        retryAt = Date.now() + backoffMs(response.headers.get("Retry-After"));
+        retryAt = retryDeadline(response.headers.get("Retry-After"), Date.now());
       }
       if (response.ok) {
         const status = parseStatus(await response.json());
-        cached = { status, fetchedAt: Date.now() };
-        return { status, stale: false };
+        const now = Date.now();
+        freshUntil = now + FRESH_MS;
+        cached = { status, stale: false, expiresAt: now + MAX_STALE_MS };
+        return cached;
       }
+      // Error bodies are never read. Stop the download before releasing the in-flight slot.
+      controller.abort();
     } catch {
       // Network and decode errors can contain data from outside the app.
     } finally {
@@ -113,9 +129,7 @@ export function createResetClient(): () => Promise<ResetSnapshot> {
 
   return async () => {
     const now = Date.now();
-    if (cached && now - cached.fetchedAt < FRESH_MS) {
-      return { status: cached.status, stale: false };
-    }
+    if (cached && now < freshUntil) return cached;
     if (now < retryAt) return fallback(now);
     inFlight ??= refresh().finally(() => {
       inFlight = undefined;

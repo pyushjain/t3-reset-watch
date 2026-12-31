@@ -5,7 +5,11 @@ import { createResetClient, readResetStatus } from "./resetWatchClient.ts";
 const EMPTY_DATA = { latest_reset: null, scheduled_reset: null, active_watch: null };
 const EMPTY_STATUS = { latest: null, scheduled: null, watch: null };
 const ANNOUNCED = { reset_type: "regular", announced_at: "2026-12-30T20:00:00.123Z" };
-const SCHEDULED = { reset_type: "banked", scheduled_for: "2027-01-01T10:30:00+05:30" };
+const SCHEDULED = {
+  status: "scheduled",
+  reset_type: "banked",
+  scheduled_for: "2027-01-01T10:30:00+05:30",
+};
 const WATCH = {
   reset_chance_percent: 65,
   forecast_window: "This week",
@@ -30,7 +34,7 @@ describe("Codex Resets status client", () => {
       Response.json({
         data: {
           latest_reset: { ...ANNOUNCED, text: "Announcement text", id: "unneeded-id" },
-          scheduled_reset: { ...SCHEDULED, status: "scheduled" },
+          scheduled_reset: SCHEDULED,
           active_watch: { ...WATCH, level: "strong" },
           stats: { total: 7 },
         },
@@ -38,7 +42,7 @@ describe("Codex Resets status client", () => {
       }),
     );
 
-    await expect(readResetStatus()).resolves.toEqual({
+    await expect(readResetStatus()).resolves.toMatchObject({
       status: {
         latest: { type: "regular", announcedAt: Date.UTC(2026, 11, 30, 20, 0, 0, 123) },
         scheduled: { type: "banked", scheduledFor: Date.UTC(2027, 0, 1, 5) },
@@ -66,7 +70,7 @@ describe("Codex Resets status client", () => {
       }),
     );
 
-    await expect(createResetClient()()).resolves.toEqual({
+    await expect(createResetClient()()).resolves.toMatchObject({
       status: {
         latest: null,
         scheduled: { type: "banked", scheduledFor: null },
@@ -90,6 +94,10 @@ describe("Codex Resets status client", () => {
       { ...EMPTY_DATA, scheduled_reset: { ...SCHEDULED, scheduled_for: "2027-01-01T10:30:00" } },
     ],
     [
+      "an unconfirmed schedule status",
+      { ...EMPTY_DATA, scheduled_reset: { ...SCHEDULED, status: "predicted" } },
+    ],
+    [
       "an out-of-range probability",
       { ...EMPTY_DATA, active_watch: { ...WATCH, reset_chance_percent: 101 } },
     ],
@@ -108,9 +116,9 @@ describe("Codex Resets status client", () => {
     const read = createResetClient();
     const empty = { status: EMPTY_STATUS, stale: false };
 
-    await expect(Promise.all([read(), read()])).resolves.toEqual([empty, empty]);
+    await expect(Promise.all([read(), read()])).resolves.toMatchObject([empty, empty]);
     vi.advanceTimersByTime(5 * 60_000 - 1);
-    await expect(read()).resolves.toEqual(empty);
+    await expect(read()).resolves.toMatchObject(empty);
     expect(fetch).toHaveBeenCalledTimes(1);
 
     vi.advanceTimersByTime(1);
@@ -143,23 +151,26 @@ describe("Codex Resets status client", () => {
     await vi.advanceTimersByTimeAsync(8_000);
     await rejection;
     expect(fetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
-    await expect(read()).resolves.toEqual({ status: EMPTY_STATUS, stale: false });
+    await expect(read()).resolves.toMatchObject({ status: EMPTY_STATUS, stale: false });
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   it("serves stale data after a network or HTTP failure for at most one hour", async () => {
     vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const expiresAt = 3_600_000;
     const fetch = stubFetch()
       .mockResolvedValueOnce(Response.json({ data: EMPTY_DATA }))
       .mockRejectedValueOnce(new Error("Private network details"))
       .mockImplementation(async () => new Response("Private error body", { status: 503 }));
     const read = createResetClient();
 
-    await read();
+    await expect(read()).resolves.toEqual({ status: EMPTY_STATUS, stale: false, expiresAt });
     vi.advanceTimersByTime(5 * 60_000);
-    await expect(read()).resolves.toEqual({ status: EMPTY_STATUS, stale: true });
+    await expect(read()).resolves.toEqual({ status: EMPTY_STATUS, stale: true, expiresAt });
     vi.advanceTimersByTime(55 * 60_000 - 1);
-    await expect(read()).resolves.toEqual({ status: EMPTY_STATUS, stale: true });
+    await expect(read()).resolves.toEqual({ status: EMPTY_STATUS, stale: true, expiresAt });
+    expect(fetch.mock.calls[2]?.[1]?.signal?.aborted).toBe(true);
     vi.advanceTimersByTime(1);
     await expect(read()).rejects.toEqual(new Error(UNAVAILABLE));
     expect(fetch).toHaveBeenCalledTimes(4);
@@ -167,9 +178,11 @@ describe("Codex Resets status client", () => {
 
   it.each([
     ["120", 120_000],
+    ["Thu, 01 Jan 2026 00:07:00 GMT", 120_000],
     [null, 60_000],
   ] as const)("defers reads on HTTP 429 with Retry-After %s", async (retryAfter, delay) => {
     vi.useFakeTimers();
+    vi.setSystemTime(Date.UTC(2026, 0, 1));
     const fetch = stubFetch()
       .mockResolvedValueOnce(Response.json({ data: EMPTY_DATA }))
       .mockResolvedValueOnce(
@@ -183,14 +196,23 @@ describe("Codex Resets status client", () => {
 
     await read();
     vi.advanceTimersByTime(5 * 60_000);
-    await expect(read()).resolves.toEqual({ status: EMPTY_STATUS, stale: true });
+    await expect(read()).resolves.toMatchObject({ status: EMPTY_STATUS, stale: true });
     vi.advanceTimersByTime(delay - 1);
-    await expect(read()).resolves.toEqual({ status: EMPTY_STATUS, stale: true });
+    await expect(read()).resolves.toMatchObject({ status: EMPTY_STATUS, stale: true });
     expect(fetch).toHaveBeenCalledTimes(2);
 
     vi.advanceTimersByTime(1);
     expect(fetch).toHaveBeenCalledTimes(2);
-    await expect(read()).resolves.toEqual({ status: EMPTY_STATUS, stale: false });
+    await expect(read()).resolves.toMatchObject({ status: EMPTY_STATUS, stale: false });
     expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("allows an immediate retry when the service specifies a zero delay", async () => {
+    stubFetch()
+      .mockResolvedValueOnce(new Response(null, { status: 429, headers: { "Retry-After": "0" } }))
+      .mockResolvedValueOnce(Response.json({ data: EMPTY_DATA }));
+    const read = createResetClient();
+    await expect(read()).rejects.toThrow(UNAVAILABLE);
+    await expect(read()).resolves.toMatchObject({ status: EMPTY_STATUS, stale: false });
   });
 });
